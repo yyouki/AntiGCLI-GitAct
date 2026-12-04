@@ -32,9 +32,21 @@ def read_stderr(stream, lock: threading.Lock) -> None:
     stream.close()
 
 
+def write_prompts(stream, prompts: list[str]) -> None:
+    """Feed turns on a separate thread so stdout can be drained concurrently."""
+    try:
+        for prompt in prompts:
+            event = {"event": "user", "message": {"content": prompt}}
+            stream.write(json.dumps(event, ensure_ascii=False) + "\n")
+            stream.flush()
+    except BrokenPipeError:
+        pass
+    finally:
+        stream.close()
+
+
 def main() -> int:
-    api_key = os.environ.get("GEMINI_API_KEY", "")
-    if not api_key:
+    if not os.environ.get("GEMINI_API_KEY"):
         print("GEMINI_API_KEY is required.", file=sys.stderr)
         return 2
 
@@ -93,17 +105,19 @@ def main() -> int:
         args=(process.stderr, stderr_lock),
         daemon=True,
     )
+    writer_thread = threading.Thread(
+        target=write_prompts,
+        args=(process.stdin, prompts),
+        daemon=True,
+    )
     stderr_thread.start()
-
-    # Send each form line as a separate user turn in the same CLI process.
-    for prompt in prompts:
-        event = {"event": "user", "message": {"content": prompt}}
-        process.stdin.write(json.dumps(event, ensure_ascii=False) + "\n")
-    process.stdin.close()
+    writer_thread.start()
 
     final_status = None
     conversation_id = None
     usage = None
+    result_count = 0
+    all_turns_succeeded = True
 
     for raw_line in process.stdout:
         raw_line = raw_line.strip()
@@ -138,13 +152,15 @@ def main() -> int:
                 emit("\n[checkpoint] Agent checkpoint reached.")
         elif event_type == "result":
             result = event.get("result", {})
+            result_count += 1
             final_status = result.get("status")
+            all_turns_succeeded = all_turns_succeeded and final_status == "SUCCESS"
             usage = result.get("usage")
             duration = result.get("duration_seconds")
             emit("\n")
-            emit("[result] Status: {}".format(final_status or "unknown"))
+            emit("[result] Turn {} status: {}".format(result_count, final_status or "unknown"))
             if duration is not None:
-                emit("[result] Duration: {} seconds".format(duration))
+                emit("[result] Session duration: {} seconds".format(duration))
             if usage:
                 emit(
                     "[usage] input={} output={} total={}".format(
@@ -161,14 +177,15 @@ def main() -> int:
             emit("[event] {}".format(event_type or "unknown"))
 
     return_code = process.wait()
+    writer_thread.join(timeout=2)
     stderr_thread.join(timeout=2)
 
     summary_lines = [
         "## AntiGCLI session",
         "",
         "- **CLI exit code:** {}".format(return_code),
-        "- **Agent status:** {}".format(final_status or "not reported"),
-        "- **Turns submitted:** {}".format(len(prompts)),
+        "- **Final agent status:** {}".format(final_status or "not reported"),
+        "- **Turns completed:** {} / {}".format(result_count, len(prompts)),
     ]
     if conversation_id:
         summary_lines.append("- **Conversation ID:** {}".format(conversation_id))
@@ -182,8 +199,8 @@ def main() -> int:
         with open(summary_path, "a", encoding="utf-8") as summary_file:
             summary_file.write("\n".join(summary_lines) + "\n")
 
-    if return_code != 0 or final_status not in {"SUCCESS", "COMPLETED"}:
-        emit("[system] Session finished with an error.")
+    if return_code != 0 or not all_turns_succeeded or result_count != len(prompts):
+        emit("[system] Session finished with an error or incomplete turn sequence.")
         return return_code or 1
 
     emit("[system] Session completed successfully.")
