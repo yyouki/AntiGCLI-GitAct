@@ -21,7 +21,7 @@ The workflow configures `modelProvider: gemini` as required by the official Anti
 - Installs the official `agy` CLI on an Ubuntu GitHub-hosted runner.
 - Runs a multi-turn headless session using `--input-format stream-json` and `--output-format stream-json`.
 - Prints response chunks and tool activity as the CLI emits them.
-- Uploads a run log as a workflow artifact.
+- Uploads the session log and a binary-capable patch of workspace changes as workflow artifacts.
 - Does not automatically commit or push agent changes.
 
 ## Security
