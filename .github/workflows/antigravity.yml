@@ -1,0 +1,78 @@
+name: AntiGCLI Terminal
+
+on:
+  workflow_dispatch:
+    inputs:
+      prompts:
+        description: "Enter one prompt per line. Lines are sent as turns in one session."
+        required: true
+        type: string
+      max_minutes:
+        description: "Maximum session runtime (minutes)"
+        required: true
+        default: "20"
+        type: choice
+        options:
+          - "10"
+          - "20"
+          - "30"
+          - "45"
+          - "60"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: antigcli-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  antigravity:
+    name: Antigravity CLI session
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(inputs.max_minutes) }}
+    steps:
+      - name: Checkout workspace
+        uses: actions/checkout@v4
+
+      - name: Validate credentials
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [[ -z "$GEMINI_API_KEY" ]]; then
+            echo "::error::Missing repository secret GEMINI_API_KEY."
+            exit 1
+          fi
+
+      - name: Install Antigravity CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://antigravity.google/cli/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/agy" --version
+
+      - name: Configure headless authentication
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.gemini/antigravity-cli"
+          printf '%s\n' '{"modelProvider":"gemini"}' \
+            > "$HOME/.gemini/antigravity-cli/settings.json"
+
+      - name: Run interactive-style session
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AGY_PROMPTS: ${{ inputs.prompts }}
+        run: python3 scripts/run_antigravity.py
+
+      - name: Upload session log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: antigravity-session-log
+          path: antigravity-session.log
+          if-no-files-found: ignore
+          retention-days: 7
