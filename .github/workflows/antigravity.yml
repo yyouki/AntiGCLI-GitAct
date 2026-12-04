@@ -68,11 +68,20 @@ jobs:
           AGY_PROMPTS: ${{ inputs.prompts }}
         run: python3 scripts/run_antigravity.py
 
-      - name: Upload session log
+      - name: Collect workspace changes
+        if: always()
+        shell: bash
+        run: |
+          git add -N . 2>/dev/null || true
+          git diff --binary > antigravity-changes.patch
+
+      - name: Upload session outputs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: antigravity-session-log
-          path: antigravity-session.log
+          name: antigravity-session-output
+          path: |
+            antigravity-session.log
+            antigravity-changes.patch
           if-no-files-found: ignore
           retention-days: 7
